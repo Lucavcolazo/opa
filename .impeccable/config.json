@@ -1,0 +1,35 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "wide-tracking",
+        "value": "*",
+        "files": [
+          "index.html"
+        ],
+        "createdAt": "2026-12-02T03:35:23.923Z",
+        "reason": "assistant judgment: the only tracked text is the one-line start button label 'subí el volumen y tocá enter', not body text"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "index.html"
+        ],
+        "createdAt": "2026-12-02T20:30:57.806Z",
+        "reason": "assistant judgment: the only glow is the gallery spotlight bulb on the light wall (.foco::after), literal lighting in the scene"
+      },
+      {
+        "rule": "radial-halo",
+        "value": "*",
+        "files": [
+          "index.html"
+        ],
+        "createdAt": "2026-12-02T20:30:57.824Z",
+        "reason": "assistant judgment: radial gradients are the spotlight cones on the wall and floor (.haz, .luz-piso), literal gallery lighting on a light wall"
+      }
+    ]
+  }
+}
