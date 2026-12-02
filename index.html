@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Verano · dos hamacas</title>
+<style>
+  :root { --ink: #f6dfae; --bg: #070604; }
+  html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; }
+  #start {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(7, 6, 4, 0.45); cursor: pointer; transition: opacity 1.2s ease;
+    font: 500 15px/1 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    letter-spacing: 0.3em; text-transform: lowercase; color: var(--ink);
+  }
+  #start span { padding: 14px 22px; border: 1px solid rgba(246, 223, 174, 0.35); animation: pulse 2.4s ease-in-out infinite; }
+  #start.hide { opacity: 0; pointer-events: none; }
+  @keyframes pulse { 50% { opacity: 0.55; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="start"><span>subí el volumen y tocá enter</span></div>
+<!-- poné tu canción en la misma carpeta con este nombre (o cambiá el src) -->
+<audio id="music" src="musica.mp3" preload="auto" loop></audio>
+<script>
+/*
+  Pixel art de puntos: cada frame se pinta una imagen chica (W x H) píxel por píxel,
+  y después cada píxel se dibuja como un punto redondo con un glow encima.
+*/
+const W = 224, H = 126;
+const TAU = Math.PI * 2;
+
+// ---------- ruido ----------
+function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const rnd = mulberry32(11);
+const G = new Float32Array(64 * 64).map(() => rnd());
+const sm = x => (x = x < 0 ? 0 : x > 1 ? 1 : x, x * x * (3 - 2 * x));
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerpN = (a, b, f) => a + (b - a) * f;
+function noise(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  let fx = x - xi, fy = y - yi; fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+  const x0 = xi & 63, y0 = yi & 63, x1 = (x0 + 1) & 63, y1 = (y0 + 1) & 63;
+  const a = G[y0 * 64 + x0] + (G[y0 * 64 + x1] - G[y0 * 64 + x0]) * fx;
+  const b = G[y1 * 64 + x0] + (G[y1 * 64 + x1] - G[y1 * 64 + x0]) * fx;
+  return a + (b - a) * fy;
+}
+function fbm(x, y, o = 4) { let s = 0, a = 1, t = 0; for (let i = 0; i < o; i++) { s += noise(x, y) * a; t += a; x = x * 2.03 + 17.1; y = y * 2.03 + 9.3; a *= 0.5; } return s / t; }
+const hash = (x, y) => { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); };
+const ramp = (stops, v) => {
+  v = clamp(v, stops[0][0], stops[stops.length - 1][0]);
+  for (let k = 1; k < stops.length; k++) if (v <= stops[k][0]) {
+    const a = stops[k - 1], b = stops[k], f = (v - a[0]) / (b[0] - a[0]);
+    return [a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, a[3] + (b[3] - a[3]) * f];
+  }
+};
+
+// ---------- composición ----------
+// fondo: cielo dorado, sol bajo, colinas y el lago como franja en el horizonte
+// medio: la pradera
+// primer plano: el árbol grande a la derecha, la copa arriba, las hamacas y el tocadiscos
+const SUN = [74, 57];
+const SUNC = [1.0, 0.72, 0.36];
+const LT = 63;
+const hillY = new Float32Array(W), treeLine = new Float32Array(W), shoreY = new Float32Array(W), bladeH = new Float32Array(W);
+for (let x = 0; x < W; x++) {
+  hillY[x] = 49 + 7 * fbm(x * 0.03, 1.3);
+  treeLine[x] = LT - 1.2 - 2.5 * fbm(x * 0.3, 2.1, 2);
+  shoreY[x] = 70 + 1.2 * Math.sin(x * 0.05) + 1.5 * fbm(x * 0.1, 7.7);
+  bladeH[x] = 2 + 6 * fbm(x * 0.35, 4.4, 2) * (0.6 + 0.4 * Math.sin(x * 1.7) ** 2);
+}
+
+// ---------- árbol ----------
+const bez = (p0, p1, p2, s) => { const u = 1 - s; return [u * u * p0[0] + 2 * u * s * p1[0] + s * s * p2[0], u * u * p0[1] + 2 * u * s * p1[1] + s * s * p2[1]]; };
+const MAIN = [[186, 30], [110, 6], [16, 26], 4.4, 1.4];
+const BRANCHES = [MAIN,
+  [[191, 20], [200, 6], [228, -3], 3.2, 1.1],
+  [[188, 26], [170, 6], [150, -4], 2.8, 1.0],
+  [[132, 18], [120, 6], [102, -2], 1.8, 0.6],
+  [[82, 16], [68, 8], [52, 3], 1.5, 0.5],
+  [[44, 21], [30, 17], [14, 11], 1.2, 0.5],
+  [[30, 24], [16, 27], [-4, 30], 1.0, 0.4],
+  [[198, 46], [208, 40], [228, 38], 2.4, 1.0],
+];
+const WU = new Float32Array(W * H).fill(NaN);     // -1 lado iluminado, +1 lado en sombra
+function disc(cx, cy, r) {
+  for (let y = Math.floor(cy - r); y <= cy + r; y++) for (let x = Math.floor(cx - r); x <= cx + r; x++) {
+    if (x < 0 || x >= W || y < 0 || y >= H || (x - cx) ** 2 + (y - cy) ** 2 > r * r) continue;
+    const i = y * W + x, u = (y - cy) / r * 0.8 + (x - cx) / r * 0.2;
+    if (isNaN(WU[i]) || Math.abs(u) < Math.abs(WU[i])) WU[i] = u;
+  }
+}
+for (const [p0, p1, p2, r0, r1] of BRANCHES) for (let s = 0; s <= 1; s += 0.003) { const [x, y] = bez(p0, p1, p2, s); disc(x, y, r0 + (r1 - r0) * s); }
+const trunkCX = new Float32Array(H), trunkHW = new Float32Array(H);
+for (let y = 14; y < H; y++) {
+  const cx = 193 + 3 * Math.sin(y * 0.05) - (y < 36 ? (36 - y) * 0.15 : 0);
+  const hw = 5 + (y - 14) / 112 * 6 + (y > 112 ? (y - 112) ** 1.5 * 0.25 : 0);
+  trunkCX[y] = cx; trunkHW[y] = hw;
+  for (let x = 0; x < W; x++) { const u = (x - cx) / hw; if (Math.abs(u) <= 1) WU[y * W + x] = u; }
+}
+const isWood = (x, y) => x >= 0 && x < W && y >= 0 && y < H && !isNaN(WU[y * W + x]);
+
+// copa: matas de hojas con volumen, iluminadas desde el sol
+const CLUMPS = [];
+for (const [p0, p1, p2, r0] of BRANCHES) for (let s = 0.2; s <= 1.0001; s += 0.085) {
+  const [bx, by] = bez(p0, p1, p2, s);
+  CLUMPS.push([bx + (rnd() - .5) * 14, by - 3 - rnd() * 8, 6 + rnd() * 5 + r0 * 0.4]);
+}
+for (let k = 0; k < 28; k++) CLUMPS.push([rnd() * 232 - 4, rnd() * 12 - 6, 8 + rnd() * 6]);
+for (let k = 0; k < 7; k++) CLUMPS.push([176 + rnd() * 50, 10 + rnd() * 22, 6 + rnd() * 4]);
+CLUMPS.sort((a, b) => a[1] - b[1]);
+const CANH = 60;
+const CLV = new Float32Array(W * CANH).fill(-1);
+{
+  const L = [-0.62, 0.35, 0.70]; const ln = Math.hypot(...L); L[0] /= ln; L[1] /= ln; L[2] /= ln;
+  for (let y = 0; y < CANH; y++) for (let x = 0; x < W; x++) {
+    let v = -1, behind = false;
+    for (let c = 0; c < CLUMPS.length; c++) {
+      const [cx, cy, r] = CLUMPS[c];
+      const dx = x - cx, dy = y - cy;
+      if (Math.abs(dx) > r * 1.1 || Math.abs(dy) > r * 1.1) continue;
+      const d = Math.hypot(dx, dy) / r;
+      const edge = 1 - 0.38 * fbm(x * 0.3 + c * 3.1, y * 0.3 + c, 3) - 0.22 * noise(x * 1.3 + c * 5, y * 1.3);
+      if (d >= edge + 0.08) continue;
+      if (d >= edge - 0.06 && hash(x + c, y) > 0.45) continue;
+      if (v >= 0) behind = true;
+      const nx = dx / r, ny = dy / r, nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny));
+      const lam = Math.max(0, nx * L[0] + ny * L[1] + nz * L[2]);
+      const rim = (1 - nz) ** 2 * Math.max(0, -nx * 0.8 + ny * 0.6);
+      const leaves = noise(x * 1.4 + c, y * 1.4) * 0.6 + fbm(x * 0.6, y * 0.6, 3) * 0.4;
+      v = 0.02 + 0.55 * lam + 0.42 * (leaves - 0.35) + 0.5 * rim - 0.22 * clamp(cy / 40, 0, 1);
+      if (behind && d > edge - 0.18) v -= 0.18;
+    }
+    CLV[y * W + x] = v;
+  }
+}
+
+// hamacas colgando de la rama principal
+function branchAt(tx) { let best = [0, 0], bd = 1e9; for (let s = 0; s <= 1; s += 0.002) { const p = bez(MAIN[0], MAIN[1], MAIN[2], s); const d = Math.abs(p[0] - tx); if (d < bd) { bd = d; best = p; } } return best; }
+const SWINGS = [
+  { ax: 92, period: 5.8, amp: 0.045, ph: 0.0, seatY: 101 },
+  { ax: 128, period: 6.6, amp: 0.035, ph: 1.9, seatY: 98 },
+].map(s => { const [, y] = branchAt(s.ax); return { ...s, ay: y + 2, L: s.seatY - y - 2 }; });
+
+
+const POLLEN = Array.from({ length: 60 }, () => [rnd(), rnd(), rnd(), rnd()]);
+const LEAVES = Array.from({ length: 6 }, () => [rnd(), rnd(), rnd()]);
+
+// ---------- buffers ----------
+const R = new Float32Array(W * H), Gc = new Float32Array(W * H), B = new Float32Array(W * H);
+const set = (i, r, g, b) => { R[i] = r; Gc[i] = g; B[i] = b; };
+const blend = (x, y, r, g, b, a) => {
+  x = Math.round(x); y = Math.round(y); if (x < 0 || x >= W || y < 0 || y >= H) return;
+  const i = y * W + x; R[i] += (r - R[i]) * a; Gc[i] += (g - Gc[i]) * a; B[i] += (b - B[i]) * a;
+};
+const LEAF = [[-0.2, .03, .07, .04], [0.1, .06, .16, .06], [.35, .16, .34, .08], [.6, .42, .58, .12], [.8, .80, .80, .26], [1.1, 1, .86, .45]];
+const GRASS = [[0, .09, .20, .05], [.4, .24, .44, .10], [.75, .58, .72, .20], [1.05, .95, .90, .45]];
+
+// ---------- escena ----------
+function render(t, st) {
+  const wind = 0.6 + 0.4 * Math.sin(t * 0.45) + 0.15 * Math.sin(t * 1.7);
+
+  // 1) cielo dorado, sol, colinas y árboles lejanos
+  for (let y = 0; y < LT; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, k = y / LT;
+    let r = .42 + (1.0 - .42) * k ** 1.4, g = .58 + (.80 - .58) * k ** 1.4, b = .80 + (.52 - .80) * k ** 1.4;
+    const d = Math.hypot(x - SUN[0], (y - SUN[1]) * 1.15);
+    const glow = Math.exp(-d / 6) * 1.3 + Math.exp(-d / 22) * 0.45 + Math.exp(-d / 80) * 0.16;
+    r += glow * SUNC[0]; g += glow * SUNC[1]; b += glow * SUNC[2];
+    if (d < 3.5) { r = 1.3; g = 1.15; b = .85; }
+    const cl = fbm(x * 0.035 + t * 0.03, y * 0.22, 4);
+    const cloud = sm((cl - 0.56) / 0.12) * sm((y - 28) / 10) * sm((58 - y) / 8);
+    r += cloud * .25; g += cloud * .12; b -= cloud * .04;
+    if (y >= hillY[x]) {
+      const n = fbm(x * .12, y * .15, 3), h = (y - hillY[x]) / 8;
+      r = .66 + .08 * n - .08 * h + glow * .5; g = .58 + .06 * n - .05 * h + glow * .38; b = .62 - .04 * h + glow * .15;
+    }
+    if (y >= treeLine[x]) { const n = fbm(x * .5, y * .5, 2); r = .30 + .08 * n + glow * .3; g = .34 + .08 * n + glow * .2; b = .26; }
+    set(i, r, g, b);
+  }
+
+  // 2) lago al fondo
+  for (let y = LT; y < 76; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x; if (y >= shoreY[x]) continue;
+    const dy = y - LT;
+    const wob = Math.sin(y * 2.2 + t * 1.6) * 0.8 + (fbm(x * .12, y * .9 - t * .4, 2) - .5) * 2.5;
+    const rx = clamp(Math.round(x + wob), 0, W - 1), ry = clamp(Math.round(LT - 1 - dy * 2.2), 0, LT - 1);
+    const j = ry * W + rx;
+    let r = R[j] * .55 + .04, g = Gc[j] * .55 + .17, b = B[j] * .5 + .27;
+    const path = Math.exp(-Math.abs(x - SUN[0]) / (2.5 + dy * 1.1));
+    r += path * .45; g += path * .32; b += path * .12;
+    if (path > 0.12 && noise(x * 1.1 + t * 0.5, y * 3 - t * 2.5) > 0.68) { r += .9; g += .7; b += .4; }
+    if (y >= shoreY[x] - 1.2) { r = r * .6 + .2; g = g * .6 + .17; b = b * .6 + .08; }
+    set(i, r, g, b);
+  }
+
+  // 3) pradera con perspectiva
+  for (let y = 60; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x; if (y < shoreY[x]) continue;
+    const d = (y - shoreY[x]) / (H - shoreY[x]);
+    const sway = Math.sin(y * 0.3 + t * 1.7 + x * 0.04) * wind * (0.3 + d);
+    const blade = fbm(x * (0.22 + 0.45 * d) + sway, y * (0.16 + 0.3 * d), 3);
+    const sun = Math.exp(-Math.abs(x - SUN[0]) / 50) * (1 - d) * 0.25;
+    const shadow = sm(1 - Math.hypot((x - 185) / 95, (y - 135) / 32)) + sm(1 - Math.hypot((x - 90) / 110, (y - 128) / 16)) * 0.6;
+    const dapple = sm((fbm(x * 0.07 + Math.sin(t * .3) * .4, y * 0.15 + t * 0.03, 3) - 0.52) / 0.12);
+    const light = 1 - clamp(shadow, 0, 1) * 0.7 * (1 - dapple * 0.8);
+    let c = ramp(GRASS, (0.3 + 0.7 * blade) * light * (1.05 - d * 0.2) + sun);
+    const haze = (1 - d) ** 2.5 * 0.55;
+    c = [c[0] + (.85 - c[0]) * haze, c[1] + (.78 - c[1]) * haze, c[2] + (.48 - c[2]) * haze];
+    if (d > 0.15 && hash(x, y) > 0.986 && light > 0.6) c = hash(y, x) > .5 ? [1, .96, .85] : [1, .78, .35];
+    set(i, c[0], c[1], c[2]);
+  }
+
+  // 4) árbol: madera con volumen y corteza
+  for (let i = 0; i < W * H; i++) {
+    const u = WU[i]; if (isNaN(u)) continue;
+    const x = i % W, y = (i / W) | 0;
+    const isTrunk = y >= 14 && Math.abs((x - trunkCX[y]) / trunkHW[y]) <= 1;
+    const bark = fbm(x * (isTrunk ? 0.8 : 0.5), y * (isTrunk ? 0.13 : 0.4), 4);
+    let v = (0.55 - 0.38 * u) * (0.55 + 0.75 * bark);
+    if (bark < 0.38) v *= 0.55;
+    let r = .30 * v, g = .19 * v, b = .12 * v;
+    if (u < -0.62) { const rim = sm((-u - 0.62) / 0.3) * 0.55; r += rim * SUNC[0] * .55; g += rim * SUNC[1] * .45; b += rim * SUNC[2] * .3; }
+    if (isTrunk && y > 95 && u > -0.2 && fbm(x * .5, y * .5, 2) > 0.55) { r = r * .6 + .05; g = g * .6 + .13; b = b * .6 + .04; }
+    set(i, r, g, b);
+  }
+
+  // 5) copa
+  for (let y = 0; y < CANH; y++) {
+    const sx = Math.round(Math.sin(t * 1.0 + y * 0.09) * wind * 1.1 + Math.sin(t * 2.3 + y * 0.3) * 0.4);
+    for (let x = 0; x < W; x++) {
+      const v0 = CLV[y * W + clamp(x - sx, 0, W - 1)]; if (v0 < 0) continue;
+      const c = ramp(LEAF, v0 + (hash(x, y + Math.floor(t * 2)) > 0.988 ? 0.35 : 0));
+      set(y * W + x, c[0], c[1], c[2]);
+    }
+  }
+
+  // 6) rayos de sol
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, dx = x - SUN[0], dy = (y - SUN[1]) * 1.4;
+    const ang = Math.atan2(dy, dx);
+    const band = sm((Math.sin(ang * 22 + t * 0.12 + noise(ang * 4, t * 0.1) * 3) - 0.5) / 0.5);
+    const k = band * Math.exp(-Math.hypot(dx, dy) / 70) * 0.26 * (y < CANH && CLV[i] >= 0 ? 0.4 : 1);
+    R[i] += k * SUNC[0]; Gc[i] += k * SUNC[1]; B[i] += k * SUNC[2];
+  }
+
+  // 7) hamacas
+  for (const s of SWINGS) {
+    const th = s.amp * Math.sin(TAU * t / s.period + s.ph);
+    const sx = s.ax + s.L * Math.sin(th), sy = s.ay + s.L * Math.cos(th);
+    s.sx = sx; s.sy = sy;
+    for (let y = -2; y <= 2; y++) for (let x = -11; x <= 11; x++)
+      if ((x / 11) ** 2 + (y / 2.2) ** 2 < 1) {
+        const xx = Math.round(sx + 2 + x), yy = Math.round(s.seatY + 14 + y);
+        if (xx >= 0 && xx < W && yy < H) { const i = yy * W + xx; R[i] *= .6; Gc[i] *= .64; B[i] *= .7; }
+      }
+    for (const off of [-8, 8]) {
+      const x0 = s.ax + off * 0.8, x1 = sx + off;
+      const n = Math.ceil(Math.hypot(x1 - x0, sy - s.ay));
+      for (let k = 0; k <= n; k++) {
+        const f = k / n, x = x0 + (x1 - x0) * f, y = s.ay + (sy - s.ay) * f;
+        const lit = (k % 3 === 0) ? .55 : .85;
+        blend(x, y, .82 * lit, .64 * lit, .40 * lit, 0.95);
+      }
+    }
+    for (let x = -10; x <= 10; x++) { blend(sx + x, sy, .70, .45, .24, 1); blend(sx + x, sy + 1, .32, .19, .10, 1); }
+    blend(sx - 8, sy + 2, .5, .4, .26, .9); blend(sx + 8, sy + 2, .5, .4, .26, .9);
+  }
+
+  story(t, st);
+
+  // 8) pasto alto en primer plano
+  for (let x = 0; x < W; x++) {
+    const sway = Math.round(Math.sin(t * 1.6 + x * 0.25) * wind * 1.2);
+    const h = bladeH[clamp(x - sway, 0, W - 1)];
+    for (let k = 0; k < h; k++) {
+      const y = H - 1 - k; const i = y * W + x; if (!isNaN(WU[i])) continue;
+      const tip = k / h;
+      set(i, .06 + tip * .14, .12 + tip * .2, .04 + tip * .05);
+    }
+  }
+
+  // 9) polen, hojas que caen, mariposa
+  for (const [a, b, c, d] of POLLEN) {
+    const x = (a * W + t * (1 + c) + Math.sin(t * .5 + d * 9) * 4) % W;
+    const y = 28 + b * 85 + Math.sin(t * .7 + c * 11) * 4;
+    const tw = 0.5 + 0.5 * Math.sin(t * (2 + d * 3) + a * 20);
+    blend(x, y, 1, .85, .55, 0.6 * tw);
+  }
+  for (const [a, b, c] of LEAVES) {
+    const age = (t * (0.05 + c * 0.03) + b) % 1;
+    const x = 20 + a * 160 + Math.sin(age * TAU * 2.5 + a * 9) * 6 + age * 20 * wind;
+    const y = 25 + age * 95;
+    blend(x, y, .62, .80, .26, 0.9 * sm(age * 8) * sm((1 - age) * 6));
+  }
+  {
+    const bx = 60 + 40 * Math.sin(t * 0.27) + 8 * Math.sin(t * 0.83);
+    const by = 86 + 7 * Math.sin(t * 0.53) + 2 * Math.sin(t * 2.3);
+    blend(bx, by, 1, 1, .9, 1);
+    if (Math.sin(t * 16) > 0) { blend(bx - 1, by - 1, 1, .97, .85, 1); blend(bx + 1, by - 1, 1, .97, .85, 1); }
+    else { blend(bx - 1, by, .95, .92, .8, .8); blend(bx + 1, by, .95, .92, .8, .8); }
+  }
+}
+
+// ---------- sprites (se dibujan al doble de tamaño para que se lean bien) ----------
+const SQ = { o: [.84, .44, .15], O: [.56, .26, .09], t: [.98, .66, .32], T: [.74, .38, .14], e: [.40, .19, .08], k: [.05, .03, .02], w: [1, .9, .8] };
+const MO = { m: [.90, .88, .90], M: [.62, .60, .64], e: [.95, .66, .72], n: [1, .55, .65], t: [.85, .64, .66], k: [.05, .03, .03] };
+const SQ_SIT_BODY = [".e.e..", ".ooo..", ".oOo..", "..o...", ".oooo.", "ooOOoo", "ooOOoo", ".ooooo", "..oo.o"];
+const SQ_SIT_TAIL = [".tt.", "tTTt", "tT.t", "tT..", "tT..", ".Tt.", ".tT.", "tT..", "...."];
+const MO_SIT = ["e...e", "emmme", ".mmm.", "mmmmm", "mmMmm", ".mmm."];
+const MO_TWITCH = [".e.e.", "emmme", ".mmm.", "mmmmm", "mmMmm", ".mmm."];
+const SQ_RUN = [   // de perfil, mirando a la izquierda
+  [".......tt", "......tTt", ".e....t..", "koo..tT..", "Ooooooo..", ".o...o..."],
+  ["......tt.", ".....tTt.", ".e...t...", "koo.tT...", "Ooooooo..", "o.....o.."],
+];
+const SQ_STAND = [".......tt", "......tTt", ".e....t..", "koo..tT..", "Ooooooo..", ".o...o..."];
+const MO_RUN = [
+  ["....e..", "..mmmm.", "tmmmmkn", "..m..m."],
+  ["....e..", "..mmmm.", "tmmmmkn", ".m...m."],
+];
+const VINYL = { k: [.05, .05, .07], g: [.40, .40, .46], r: [.88, .22, .20] };
+const VINYL_A = [".kk.", "kgrk", ".kk."];
+const VINYL_B = [".kk.", "krgk", ".kk."];
+const FLOW = { p: [1, .45, .68], y: [1, .88, .30], b: [.45, .62, 1], r: [1, .30, .30], w: [1, 1, 1], o: [1, .60, .20], v: [.72, .45, 1], g: [.30, .62, .22], G: [.18, .42, .14] };
+const BOUQUET = [".p.y.", "brwvo", "yopgp", ".gGg.", "..G.."];
+const NOTE = { x: [1, .93, .75] };
+const NOTE_S = [".xx", ".x.", "xx.", "xx."];
+const HEART = { h: [1, .42, .58] };
+const HEART_S = ["h.h", "hhh", ".h."];
+const PLAYER = {
+  c: [.92, .84, .66], t: [.24, .52, .54], T: [.14, .34, .36], q: [.85, .85, .9], y: [1, .8, .3],
+  p: [.45, .45, .5], k: [.06, .06, .08], r: [.88, .22, .20], a: [.78, .78, .84], A: [.95, .95, 1],
+  w: [.62, .40, .21], W: [.36, .22, .11],
+};
+const PLAYER_IDLE = ["..........A.", "..pppppp..a.", ".pppppppp.a.", "cccccccccccc", "tqttttttttyt", "TTTTTTTTTTTT", "wwwwwwwwwwww", "WWWWWWWWWWWW", "wwwwwwwwwwww"];
+const PLAYER_ON   = ["..........A.", "..kkkkkk.a..", ".kkkkrkkka..", "cccccccccccc", "tqttttttttyt", "TTTTTTTTTTTT", "wwwwwwwwwwww", "WWWWWWWWWWWW", "wwwwwwwwwwww"];
+const PLAYER_REC  = ["..........A.", "..kkkkkk..a.", ".kkkkrkkk.a.", "cccccccccccc", "tqttttttttyt", "TTTTTTTTTTTT", "wwwwwwwwwwww", "WWWWWWWWWWWW", "wwwwwwwwwwww"];
+
+// dibuja una grilla de caracteres; cada celda ocupa s x s píxeles
+function cells(rows, pal, x0, y0, s = 2, flip = false, a = 1, occlude = false) {
+  x0 = Math.round(x0); y0 = Math.round(y0);
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    for (let c = 0; c < row.length; c++) {
+      const p = pal[row[flip ? row.length - 1 - c : c]]; if (!p) continue;
+      for (let dy = 0; dy < s; dy++) for (let dx = 0; dx < s; dx++) {
+        const x = x0 + c * s + dx, y = y0 + r * s + dy;
+        if (occlude && isWood(x, y)) continue;
+        blend(x, y, p[0], p[1], p[2], a);
+      }
+    }
+  }
+}
+// igual, pero anclado por el centro de abajo (los pies)
+const spr = (rows, pal, cx, by, flip = false, a = 1, occlude = false, s = 2) =>
+  cells(rows, pal, cx - rows[0].length * s / 2, by - rows.length * s, s, flip, a, occlude);
+
+// ---------- tocadiscos ----------
+const PX = 148, PG = 121;
+let recordOn = false, playingSince = -1;
+function drawPlayer(st) {
+  for (let x = PX - 13; x <= PX + 15; x++) for (let y = PG; y < PG + 2; y++) {           // sombra
+    if (y >= H) continue; const i = y * W + x; R[i] *= .55; Gc[i] *= .6; B[i] *= .65;
+  }
+  const armOn = playingSince >= 0 && st - playingSince > 0.5;
+  spr(armOn ? PLAYER_ON : recordOn ? PLAYER_REC : PLAYER_IDLE, PLAYER, PX, PG);
+  if (recordOn) {                                                     // brillo que gira sobre el disco
+    const a = (st - playingSince) * TAU * 0.55;
+    blend(PX - 2 + 5 * Math.cos(a), PG - 14.5 + 1.2 * Math.sin(a), .75, .75, .82, 1);
+  }
+  if (armOn) for (let k = 0; k < 4; k++) {                           // notas que suben
+    const age = ((st - playingSince) * 0.25 + k / 4) % 1;
+    const x = PX + Math.sin(age * 6 + k * 2) * 5 + age * 14;
+    spr(NOTE_S, NOTE, x, PG - 20 - age * 42, k % 2 === 1, sm(age * 6) * (1 - age));
+  }
+}
+
+// ---------- la historia ----------
+// 1.0s  el ratoncito entra por la izquierda y se sienta en su hamaca
+// 5.0s  la ardilla sale de atrás del tronco con un vinilo y un ramo de flores
+// 7.8s  tira el vinilo sobre el tocadiscos → empieza la música
+// 8.9s  camina hasta el ratoncito y le da el ramo
+// 13.6s se va a la otra hamaca y se sientan juntos mirando el agua
+const T = { mouse: 1.0, sqIn: 5.0, toss: 7.8, land: 8.4, walk2: 8.9, give: 11.9, gave: 12.8, walk3: 13.6, hop: 15.4, sat: 16.0 };
+const SQ_GROUND = 120;
+let musicStarted = false;
+
+function story(t, st) {
+  drawPlayer(st);
+  if (st < 0) return;
+  const [s1, s2] = SWINGS;
+
+  // ratoncito
+  const mg = s1.seatY + 15, mt = st - T.mouse;
+  if (mt >= 0) {
+    if (mt < 3.2) {
+      const f = sm(mt / 3.2 * 0.92 + 0.04);
+      spr(MO_RUN[Math.floor(mt * 10) % 2], MO, lerpN(-10, s1.sx, f), mg - Math.abs(Math.sin(mt * 14)) * 1.5);
+    } else if (mt < 3.8) {
+      const f = (mt - 3.2) / 0.6;
+      spr(MO_SIT, MO, s1.sx, lerpN(mg, s1.sy, sm(f)) - Math.sin(f * Math.PI) * 9);
+    } else {
+      const sw = Math.sin(t * 1.8);                                   // colita colgando del asiento
+      for (let k = 0; k < 7; k++) blend(s1.sx + 1 + Math.round(Math.sin(k * 0.6) * sw * 1.5), s1.sy + 2 + k, ...MO.t, 0.9);
+      spr((st % 3.7) < 0.15 ? MO_TWITCH : MO_SIT, MO, s1.sx, s1.sy);
+      if (st >= T.gave) spr(BOUQUET, FLOW, s1.sx + 7, s1.sy - 5);       // el ramo en sus manitos
+      if (st >= T.gave && st < T.gave + 2.4) {                         // corazoncito
+        const f = (st - T.gave) / 2.4;
+        spr(HEART_S, HEART, s1.sx, s1.sy - 15 - f * 12, false, sm(f * 5) * (1 - f));
+      }
+    }
+  }
+
+  // ardilla
+  const qt = st;
+  if (qt < T.sqIn) return;
+  // el disco cae y arranca la música (aunque la compu se haya salteado algún frame)
+  if (qt >= T.land && !recordOn) { recordOn = true; playingSince = T.land; startMusic(); }
+  const step = Math.floor(qt * 10) % 2;
+  const bob = Math.abs(Math.sin(qt * 14)) * 1.5;
+  const standX = PX + 22, giveX = s1.sx + 17;
+  const carry = (x, y, vinyl, flowers) => {            // x,y = pies, mirando a la izquierda
+    if (flowers) spr(BOUQUET, FLOW, x - 2, y - 8);
+    if (vinyl) spr(VINYL_A, VINYL, x - 11, y - 3);
+  };
+  if (qt < T.toss) {                                   // sale de atrás del tronco
+    const f = sm((qt - T.sqIn) / (T.toss - T.sqIn));
+    const x = lerpN(206, standX, f), y = SQ_GROUND - bob;
+    spr(SQ_RUN[step], SQ, x, y, false, 1, true);
+    if (x < 185) carry(x, y, true, true);
+  } else if (qt < T.walk2) {                           // tira el vinilo al tocadiscos
+    spr(SQ_STAND, SQ, standX, SQ_GROUND);
+    carry(standX, SQ_GROUND, false, true);
+    if (qt < T.land) {
+      const f = (qt - T.toss) / (T.land - T.toss);
+      const x = lerpN(standX - 11, PX - 2, f), y = lerpN(SQ_GROUND - 3, PG - 13, f) - Math.sin(f * Math.PI) * 12;
+      spr(Math.floor(f * 10) % 2 ? VINYL_A : VINYL_B, VINYL, x, y);
+    }
+  } else if (qt < T.give) {                            // camina hasta el ratoncito
+    const f = sm((qt - T.walk2) / (T.give - T.walk2));
+    const x = lerpN(standX, giveX, f), y = SQ_GROUND - bob;
+    spr(SQ_RUN[step], SQ, x, y);
+    carry(x, y, false, true);
+  } else if (qt < T.walk3) {                           // le da el ramo
+    spr(SQ_STAND, SQ, giveX, SQ_GROUND);
+    if (qt < T.gave) {
+      const f = sm((qt - T.give) / (T.gave - T.give));
+      spr(BOUQUET, FLOW, lerpN(giveX - 2, s1.sx + 7, f), lerpN(SQ_GROUND - 8, s1.sy - 5, f) - Math.sin(f * Math.PI) * 4);
+    }
+  } else if (qt < T.hop) {                             // se va a su hamaca
+    const f = sm((qt - T.walk3) / (T.hop - T.walk3));
+    spr(SQ_RUN[step], SQ, lerpN(giveX, s2.sx, f), SQ_GROUND - bob, true);
+  } else if (qt < T.sat) {                             // salto
+    const f = (qt - T.hop) / (T.sat - T.hop);
+    cells(SQ_SIT_BODY, SQ, s2.sx - 8, lerpN(SQ_GROUND, s2.sy, sm(f)) - 18 - Math.sin(f * Math.PI) * 10);
+  } else {                                             // sentados mirando el agua
+    const x0 = Math.round(s2.sx - 8), y0 = Math.round(s2.sy - 18);
+    cells(SQ_SIT_BODY, SQ, x0, y0);
+    const sway = Math.sin(t * 1.4) * 1.2;
+    for (let r = 0; r < SQ_SIT_TAIL.length; r++)
+      cells([SQ_SIT_TAIL[r]], SQ, x0 + 10 + Math.round(sway * (1 - r / 8)), y0 + r * 2);
+  }
+}
+
+// ---------- música ----------
+const music = document.getElementById('music');
+music.volume = 0;
+function startMusic() {
+  if (musicStarted) return;
+  musicStarted = true;
+  music.currentTime = 0;
+  music.play().catch(() => {});
+  const t0 = performance.now();
+  const fade = () => { const f = Math.min(1, (performance.now() - t0) / 2500); music.volume = f * 0.9; if (f < 1) requestAnimationFrame(fade); };
+  fade();
+}
+
+// ---------- inicio ----------
+let storyStart = -1;
+const startEl = document.getElementById('start');
+function begin() {
+  if (storyStart >= 0) return;
+  storyStart = performance.now();
+  startEl.classList.add('hide');
+  // "desbloquea" el audio con el clic, así puede sonar cuando cae el vinilo
+  music.play().then(() => { music.pause(); music.currentTime = 0; }).catch(() => {});
+}
+startEl.addEventListener('click', begin);
+addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Enter') begin(); });
+
+// ---------- de píxeles a puntos ----------
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const low = document.createElement('canvas'); low.width = W; low.height = H;
+const lctx = low.getContext('2d');
+const img = lctx.createImageData(W, H);
+const bright = document.createElement('canvas'); bright.width = W; bright.height = H;
+const bctx = bright.getContext('2d'); const bimg = bctx.createImageData(W, H);
+const tiny = document.createElement('canvas'); tiny.width = W / 4; tiny.height = Math.round(H / 4);
+const tctx = tiny.getContext('2d');
+const mask = document.createElement('canvas'); const mctx = mask.getContext('2d');
+let cw, ch;
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const cell = Math.max(2, Math.floor(Math.min(innerWidth / W, innerHeight / H)));
+  cv.style.width = W * cell + 'px'; cv.style.height = H * cell + 'px';
+  cw = cv.width = Math.round(W * cell * dpr); ch = cv.height = Math.round(H * cell * dpr);
+  const c = cell * dpr;
+  const dot = document.createElement('canvas'); dot.width = dot.height = Math.round(c);
+  const dctx = dot.getContext('2d');
+  dctx.fillStyle = '#000'; dctx.fillRect(0, 0, dot.width, dot.height);
+  dctx.fillStyle = '#fff'; dctx.beginPath(); dctx.arc(dot.width / 2, dot.height / 2, dot.width * 0.42, 0, TAU); dctx.fill();
+  mask.width = cw; mask.height = ch;
+  mctx.fillStyle = mctx.createPattern(dot, 'repeat'); mctx.fillRect(0, 0, cw, ch);
+}
+addEventListener('resize', resize); resize();
+
+const toByte = v => (v < 0 ? 0 : v > 1 ? 1 : v) ** 0.95 * 255;
+const start = performance.now();
+function frame(now) {
+  const t = (now - start) / 1000;
+  const st = storyStart >= 0 ? (now - storyStart) / 1000 : -1;
+  render(t, st);
+  const d = img.data, bd = bimg.data;
+  for (let i = 0, p = 0; i < W * H; i++, p += 4) {
+    const x = i % W, y = (i / W) | 0;
+    const vig = 1 - 0.8 * (((x - W / 2) / W) ** 2 + ((y - H / 2) / H) ** 2);
+    const r = R[i] * vig * 1.06, g = Gc[i] * vig * 1.0, b = B[i] * vig * 0.9;
+    d[p] = toByte(r); d[p + 1] = toByte(g); d[p + 2] = toByte(b); d[p + 3] = 255;
+    bd[p] = toByte((r - .6) * 2.2); bd[p + 1] = toByte((g - .6) * 2.0); bd[p + 2] = toByte((b - .6) * 1.6); bd[p + 3] = 255;
+  }
+  lctx.putImageData(img, 0, 0); bctx.putImageData(bimg, 0, 0);
+
+  ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(low, 0, 0, cw, ch);
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.drawImage(mask, 0, 0);
+  ctx.globalCompositeOperation = 'screen';
+  ctx.imageSmoothingEnabled = true;
+  ctx.globalAlpha = 0.16; ctx.drawImage(low, 0, 0, cw, ch);
+  tctx.clearRect(0, 0, tiny.width, tiny.height);
+  tctx.drawImage(bright, 0, 0, tiny.width, tiny.height);
+  ctx.globalAlpha = 0.8; ctx.drawImage(tiny, 0, 0, cw, ch);
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
